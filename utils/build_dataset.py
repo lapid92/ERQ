@@ -52,6 +52,14 @@ def build_dataset(args):
     return train_loader, val_loader
 
 
+def build_dataset_hugging_face(args):
+    from datasets import load_dataset
+
+    val_loader = load_dataset("hf-internal-testing/librispeech_asr_dummy", "clean", split="validation")
+    train_loader = load_dataset("hf-internal-testing/librispeech_asr_dummy", "clean", split="validation")
+
+    return train_loader, val_loader
+
 def build_transform(input_size=224, interpolation="bicubic",
                     mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225),
                     crop_pct=0.875):

@@ -59,6 +59,7 @@ def get_args_parser():
     parser.add_argument('--wandb', action='store_false', default=True)
     parser.add_argument('--comment', nargs='+', type=str, default=None)
     parser.add_argument('--base_log_folder', type=str, default="./")
+    parser.add_argument('--asr_model', action='store_true', default=False)
 
     return parser
 
@@ -189,18 +190,29 @@ def main():
     results_path = wandb_and_log_init(args)  ## TODO: remove before publish
     # Build dataloader
     print('Building dataloader ...')
-    train_loader, val_loader = build_dataset(args)
-    for data, target in train_loader:
-        calib_data = data.to(device)
-        target = target.to(device)
-        break
+    if args.asr_model:
+        train_loader, val_loader = build_dataset_hugging_face(args)
+    else:
+        train_loader, val_loader = build_dataset(args)
+        for data, target in train_loader:
+            calib_data = data.to(device)
+            target = target.to(device)
+            break
 
     # Define loss function (criterion)
     criterion = nn.CrossEntropyLoss().to(device)
+    if args.asr_model:
+        import evaluate
+        from transformers.models.whisper.english_normalizer import EnglishTextNormalizer
+        wer = evaluate.load("wer")
+        normalizer = EnglishTextNormalizer(english_spelling_mapping={})
 
     # Build model
     print('Building model ...')
-    model = build_model(model_zoo[args.model], add_linear_af_embed=args.add_linear_af_embed)
+    if args.asr_model:
+        model, processor = build_model_asr(model_zoo[args.model], add_linear_af_embed=args.add_linear_af_embed)
+    else:
+        model = build_model(model_zoo[args.model], add_linear_af_embed=args.add_linear_af_embed)
 
     model.to(device)
     model.eval()
@@ -208,9 +220,14 @@ def main():
     if args.float_evaluation:
         # Validate the model
         print("Validating float...")
-        val_loss, val_prec1, val_prec5 = validate(
-            args, val_loader, model, criterion, device
-        )
+        if args.asr_model:
+            val_loss, val_prec1, val_prec5 = validate_asr(
+                args, val_loader, model, processor, normalizer, criterion, device
+            )
+        else:
+            val_loss, val_prec1, val_prec5 = validate(
+                args, val_loader, model, criterion, device
+            )
         # TODO: remove before publish
         if args.wandb:
             wandb.log({"float_accuracy": val_prec1})
@@ -1128,6 +1145,76 @@ def validate(args, val_loader, model, criterion, device):
 
     return losses.avg, top1.avg, top5.avg
 
+def validate_asr(args, val_loader, model, processor, normalizer, criterion, device):
+    batch_time = AverageMeter()
+    losses = AverageMeter()
+    top1 = AverageMeter()
+    top5 = AverageMeter()
+
+    # Switch to evaluate mode
+    model.eval()
+
+    val_start_time = end = time.time()
+
+    predictions, references = [], []
+    for sample in val_loader:
+        # preprocess audio
+        input_features = processor(
+            sample["audio"]["array"], sampling_rate=sample["audio"]["sampling_rate"], return_tensors="pt"
+        ).input_features
+
+        # forward pass
+        with torch.no_grad():
+            predicted_ids = model.generate(input_features)
+
+        # decode
+        transcription = processor.batch_decode(predicted_ids, skip_special_tokens=True)[0]
+
+        predictions.append(normalizer(transcription))
+        references.append(normalizer(sample["text"]))
+
+        print(f"PRED: {normalizer(transcription)}")
+        print(f"REF : {normalizer(sample['text'])}")
+
+    # for i, sample in enumerate(val_loader):
+    #     target = target.to(device)
+    #     data = data.to(device)
+    #     target = target.to(device)
+    #
+    #     with torch.no_grad():
+    #         output = model(data)
+    #     loss = criterion(output, target)
+    #
+    #     # Measure accuracy and record loss
+    #     prec1, prec5 = accuracy(output.data, target, topk=(1, 5))
+    #     losses.update(loss.data.item(), data.size(0))
+    #     top1.update(prec1.data.item(), data.size(0))
+    #     top5.update(prec5.data.item(), data.size(0))
+    #
+    #     # Measure elapsed time
+    #     batch_time.update(time.time() - end)
+    #     end = time.time()
+    #
+    #     if i % args.print_freq == 0:
+    #         print(
+    #             "Test: [{0}/{1}]\t"
+    #             "Time {batch_time.val:.3f} ({batch_time.avg:.3f})\t"
+    #             "Loss {loss.val:.4f} ({loss.avg:.4f})\t"
+    #             "Prec@1 {top1.val:.3f} ({top1.avg:.3f})\t"
+    #             "Prec@5 {top5.val:.3f} ({top5.avg:.3f})".format(
+    #                 i,
+    #                 len(val_loader),
+    #                 batch_time=batch_time,
+    #                 loss=losses,
+    #                 top1=top1,
+    #                 top5=top5,
+    #             )
+    #         )
+    # val_end_time = time.time()
+    # print(" * Prec@1 {top1.avg:.3f} Prec@5 {top5.avg:.3f} Time {time:.3f}".format(
+    #     top1=top1, top5=top5, time=val_end_time - val_start_time))
+
+    return losses.avg, top1.avg, top5.avg
 
 def test(args, data, target, model, criterion, device):
     batch_time = AverageMeter()

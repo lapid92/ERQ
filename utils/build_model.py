@@ -151,6 +151,18 @@ def build_model(name, add_linear_af_embed=False):
     return model
 
 
+def build_model_asr(name, add_linear_af_embed=False):
+    """
+    """
+    from transformers import WhisperProcessor, WhisperForConditionalGeneration, pipeline
+
+    model_name = "openai/whisper-tiny"
+    processor = WhisperProcessor.from_pretrained(model_name)
+    model = WhisperForConditionalGeneration.from_pretrained(model_name)
+
+    return model, processor
+
+
 def random_orthogonal_matrix(size, device):
     torch.cuda.empty_cache()
     random_matrix = torch.randn(size, size).to(device)
